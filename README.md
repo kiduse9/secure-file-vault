@@ -2,7 +2,7 @@
 
 A security-first encrypted file vault for a Computer System Security project.
 
-**Current status: Phase 1 foundation.** Authentication, file encryption, uploads, unlock flows, previews, and deletion are not implemented yet. Do not upload real or sensitive files to this foundation build.
+**Current status: Phase 2 authentication.** Passwordless email OTP and server-side sessions are implemented. File encryption, uploads, unlock flows, previews, and deletion are not implemented yet. Do not upload real or sensitive files.
 
 ## Architecture
 
@@ -11,6 +11,7 @@ A security-first encrypted file vault for a Computer System Security project.
 - Supabase Auth, Postgres, and a private Storage bucket.
 - Python `cryptography` for AES-256-GCM; no custom cryptographic primitives.
 - Browser-facing code never receives Supabase secret credentials or master encryption keys.
+- Supabase Auth issues and verifies email OTPs; the application stores only a SHA-256 hash of its own random session token.
 
 ## Local setup
 
@@ -24,28 +25,31 @@ cp .env.example .env
 uvicorn app.main:app --reload
 ```
 
-Open http://127.0.0.1:8000. Run tests with:
-
-```bash
-pytest -q
-```
-
-The home page and `/health` are the only application routes in Phase 1.
+Open http://127.0.0.1:8000. Run tests with `pytest -q`. The production session cookie is Secure and intended for HTTPS; local browser authentication may require a local HTTPS proxy.
 
 ## Supabase setup
 
-1. Create or select a dedicated Supabase project and ensure its status is ACTIVE.
-2. Apply `migrations/001_initial_schema.sql` in the SQL Editor.
-3. The migration enables RLS on every application table and creates a private `vault` Storage bucket. It deliberately creates no client-facing RLS or Storage policies.
-4. Configure the project URL and secret key only in server-side environment variables.
+1. Use a dedicated Supabase project for this application.
+2. Apply `migrations/001_initial_schema.sql` and `migrations/002_auth_rate_limit.sql` (both have been applied to the connected Secure File Vault project).
+3. The schema enables RLS on every application table and creates a private `vault` Storage bucket. No client-facing RLS or Storage policies are created.
+4. Set `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`, and `SUPABASE_SECRET_KEY` in server-side environment variables. The secret key must never be exposed to browser code.
+5. In Authentication → Email Templates, configure the Magic Link and Confirm Signup templates to render the one-time token using `{{ .Token }}`. Configure a production SMTP provider before relying on email delivery; Supabase's default mail service is not intended for production delivery.
 
-The existing Supabase projects known to this workspace were paused when Phase 1 began. No project was resumed and no migration was applied.
+## Authentication flow
+
+1. Browser requests a code for an email address.
+2. The backend applies database-backed limits per email and IP, then asks Supabase Auth to send an email OTP.
+3. Browser submits the six-digit code. The backend asks Supabase Auth to verify it.
+4. On success, the backend creates a cryptographically random application session token. Only its SHA-256 hash is stored in Postgres.
+5. The raw token is sent only in an HttpOnly, Secure, SameSite=Strict cookie. Logout revokes the server-side session.
+
+The code request response is intentionally generic to reduce account enumeration. The current phase does not implement unlock codes, phone/SMS verification, or file operations.
 
 ## Environment variables
 
 Copy `.env.example` to `.env` and fill values locally. In Vercel, add them under Project Settings → Environment Variables. Never put secrets in source files, browser JavaScript, screenshots, commits, or chat messages.
 
-Generate independent secrets:
+Generate independent secrets for the later encryption phase:
 
 ```bash
 python -c "import secrets,base64; print(base64.b64encode(secrets.token_bytes(32)).decode())"
@@ -56,7 +60,7 @@ Use the first output for `MASTER_KEY` and the second for `OTP_PEPPER`. Store sec
 
 ## Vercel
 
-Vercel detects FastAPI from the pinned dependency and the `app` object exported by `app/main.py`. Connect this GitHub repository to a Vercel project and deploy from the repository root. The first deployment of a new project may target Production; verify the target before deploying.
+Vercel detects FastAPI from the pinned dependency and the `app` object exported by `app/main.py`. Deploy from the repository root. The app uses HTTPS-only session cookies.
 
 ## Security status and limitations
 
@@ -64,8 +68,8 @@ See [SECURITY.md](SECURITY.md). This design is server-side encryption, **not zer
 
 ## Development phases
 
-1. Foundation, schema, and deployment skeleton.
-2. Passwordless login and server sessions.
+1. Foundation, schema, and deployment skeleton — complete.
+2. Passwordless login and server sessions — implementation complete; verify email delivery and deployment.
 3. Chunked authenticated encryption and crypto tests.
 4. Encrypted upload pipeline and locked file view.
 5. Unlock codes, previews, downloads, and deletion.

@@ -16,6 +16,7 @@ def test_home_page_renders():
     assert response.status_code == 200
     assert "A safer place" in response.text
     assert "AES-256-GCM encryption" in response.text
+    assert "Sign in with email" in response.text
 
 
 def test_security_headers_are_present():

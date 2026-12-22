@@ -5,8 +5,10 @@ from dataclasses import dataclass
 
 @dataclass(frozen=True)
 class Settings:
-    supabase_url: str = os.getenv("SUPABASE_URL", "")
+    supabase_url: str = os.getenv("SUPABASE_URL", "").rstrip("/")
     supabase_secret_key: str = os.getenv("SUPABASE_SECRET_KEY", "")
+    supabase_publishable_key: str = os.getenv("SUPABASE_PUBLISHABLE_KEY", "")
+    app_origin: str = os.getenv("APP_ORIGIN", "")
     master_key: str = os.getenv("MASTER_KEY", "")
     otp_pepper: str = os.getenv("OTP_PEPPER", "")
     max_file_size_mb: int = int(os.getenv("MAX_FILE_SIZE_MB", "50"))

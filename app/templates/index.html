@@ -21,14 +21,37 @@
     <section class="hero" aria-labelledby="hero-title">
       <p class="eyebrow">YOUR FILES. YOUR PRIVACY.</p>
       <h1 id="hero-title">A safer place<br>for what matters.</h1>
-      <p class="intro">Your personal file vault is being prepared. Files will be encrypted before they are stored, with access protected by short-lived verification.</p>
+      <p class="intro">Your personal file vault keeps your sign-in protected with a one-time email code. File encryption and storage are introduced in later phases.</p>
+      {% if signed_in %}
+      <section class="auth-card" aria-live="polite">
+        <h2>You're signed in</h2>
+        <p class="form-note">Your account session is active. Encrypted file features are not enabled yet.</p>
+        <button id="logout-button" type="button">Sign out</button>
+        <p id="auth-message" class="form-note" role="status"></p>
+      </section>
+      {% else %}
+      <section class="auth-card" aria-labelledby="signin-title">
+        <h2 id="signin-title">Sign in with email</h2>
+        <form id="request-code-form">
+          <label for="email">Email address</label>
+          <input id="email" name="email" type="email" autocomplete="email" maxlength="254" required>
+          <button type="submit">Send sign-in code</button>
+        </form>
+        <form id="verify-code-form" hidden>
+          <label for="code">Six-digit code</label>
+          <input id="code" name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" minlength="6" maxlength="6" required>
+          <button type="submit">Verify and sign in</button>
+        </form>
+        <p id="auth-message" class="form-note" role="status" aria-live="polite"></p>
+      </section>
+      {% endif %}
       <div class="feature-row" aria-label="Security principles">
-        <span><span aria-hidden="true">⌁</span> AES-256-GCM encryption</span>
+        <span><span aria-hidden="true">⌁</span> AES-256-GCM planned</span>
         <span><span aria-hidden="true">◈</span> Private storage</span>
         <span><span aria-hidden="true">⌑</span> Email verification</span>
       </div>
     </section>
-    <footer><span>SECURE FILE VAULT</span><span>FOUNDATION · PHASE 1</span></footer>
+    <footer><span>SECURE FILE VAULT</span><span>AUTHENTICATION · PHASE 2</span></footer>
   </main>
 </body>
 </html>
