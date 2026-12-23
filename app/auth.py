@@ -28,11 +28,15 @@ def _required_settings() -> tuple[str, str, str]:
 
 
 def _headers(api_key: str, bearer: str | None = None) -> dict[str, str]:
-    return {
+    # Supabase publishable/secret keys are API keys, not JWTs. Send them
+    # through the apikey header only; Authorization is reserved for user JWTs.
+    headers = {
         "apikey": api_key,
-        "Authorization": f"Bearer {bearer or api_key}",
         "Content-Type": "application/json",
     }
+    if bearer:
+        headers["Authorization"] = f"Bearer {bearer}"
+    return headers
 
 
 async def _auth_post(path: str, payload: dict[str, Any]) -> httpx.Response:
