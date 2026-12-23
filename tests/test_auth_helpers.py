@@ -1,7 +1,7 @@
 import hashlib
 from fastapi import Response
 
-from app.auth import COOKIE_NAME, EMAIL_RE, set_session_cookie
+from app.auth import COOKIE_NAME, EMAIL_RE, _headers, set_session_cookie
 
 
 def test_email_shape_validation():
@@ -32,3 +32,15 @@ def test_session_cookie_is_http_only_secure_and_strict():
     assert "httponly" in cookie
     assert "secure" in cookie
     assert "samesite=strict" in cookie
+
+
+def test_supabase_api_keys_are_not_sent_as_bearer_tokens():
+    headers = _headers("sb_secret_test")
+    assert headers["apikey"] == "sb_secret_test"
+    assert "Authorization" not in headers
+
+
+def test_explicit_user_jwt_can_be_sent_as_bearer():
+    headers = _headers("sb_publishable_test", "user.jwt.token")
+    assert headers["apikey"] == "sb_publishable_test"
+    assert headers["Authorization"] == "Bearer user.jwt.token"
