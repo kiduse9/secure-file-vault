@@ -28,14 +28,14 @@ def _required_settings() -> tuple[str, str, str]:
 
 
 def _headers(api_key: str, bearer: str | None = None) -> dict[str, str]:
-    # Supabase publishable/secret keys are API keys, not JWTs. Send them
-    # through the apikey header only; Authorization is reserved for user JWTs.
+    # Supabase's Data API expects the API key in both headers for direct REST
+    # requests. The API gateway recognizes opaque sb_ keys and translates them
+    # internally; an actual user JWT overrides the API-key bearer when supplied.
     headers = {
         "apikey": api_key,
+        "Authorization": f"Bearer {bearer or api_key}",
         "Content-Type": "application/json",
     }
-    if bearer:
-        headers["Authorization"] = f"Bearer {bearer}"
     return headers
 
 
