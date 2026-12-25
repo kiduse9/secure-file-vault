@@ -34,13 +34,13 @@ def test_session_cookie_is_http_only_secure_and_strict():
     assert "samesite=strict" in cookie
 
 
-def test_supabase_api_key_is_sent_in_both_required_headers():
+def test_supabase_api_key_is_sent_in_apikey_header_only():
     headers = _headers("sb_secret_test")
     assert headers["apikey"] == "sb_secret_test"
-    assert headers["Authorization"] == "Bearer sb_secret_test"
+    assert "Authorization" not in headers
 
 
-def test_explicit_user_jwt_overrides_api_key_bearer():
+def test_explicit_user_jwt_is_sent_as_authorization_bearer():
     headers = _headers("sb_publishable_test", "user.jwt.token")
     assert headers["apikey"] == "sb_publishable_test"
     assert headers["Authorization"] == "Bearer user.jwt.token"

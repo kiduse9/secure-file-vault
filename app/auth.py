@@ -6,7 +6,6 @@ import re
 import secrets
 from datetime import datetime, timedelta, timezone
 from typing import Any
-from urllib.parse import quote
 
 import httpx
 from fastapi import HTTPException, Request, Response
@@ -28,14 +27,14 @@ def _required_settings() -> tuple[str, str, str]:
 
 
 def _headers(api_key: str, bearer: str | None = None) -> dict[str, str]:
-    # Supabase's Data API expects the API key in both headers for direct REST
-    # requests. The API gateway recognizes opaque sb_ keys and translates them
-    # internally; an actual user JWT overrides the API-key bearer when supplied.
+    # Supabase publishable/secret keys are API keys, not JWTs. Send them in
+    # apikey only; Authorization is reserved for a real user access token.
     headers = {
         "apikey": api_key,
-        "Authorization": f"Bearer {bearer or api_key}",
         "Content-Type": "application/json",
     }
+    if bearer:
+        headers["Authorization"] = f"Bearer {bearer}"
     return headers
 
 
@@ -54,7 +53,6 @@ async def request_email_code(email: str) -> None:
         raise HTTPException(status_code=400, detail="Enter a valid email address.")
     response = await _auth_post("otp", {"email": email.lower(), "create_user": True})
     if response.status_code >= 400:
-        # Do not disclose whether an account exists or expose provider diagnostics.
         raise HTTPException(status_code=503, detail="We couldn't send a code right now. Try again later.")
 
 
@@ -83,7 +81,6 @@ async def _consume_limit(subject: str, action: str, limit: int, seconds: int) ->
         },
     )
     if response.status_code >= 400:
-        # Fail closed: auth is unavailable if the persistent limiter is unavailable.
         raise HTTPException(status_code=503, detail="Authentication is temporarily unavailable.")
     return response.json() is True
 
@@ -96,7 +93,6 @@ async def _audit(user_id: str | None, event: str, request: Request) -> None:
         payload={"user_id": user_id, "event_type": event, "ip_digest": digest},
         prefer="return=minimal",
     )
-    # Audit failures should not turn a successful login into a user-visible failure.
     if result.status_code >= 400:
         return
 
