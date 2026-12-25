@@ -6,7 +6,6 @@ import re
 import secrets
 from datetime import datetime, timedelta, timezone
 from typing import Any
-from urllib.parse import quote
 
 import httpx
 from fastapi import HTTPException, Request, Response
@@ -14,7 +13,7 @@ from fastapi import HTTPException, Request, Response
 from app.config import settings
 
 COOKIE_NAME = "__Host-vault_session"
-EMAIL_RE = re.compile(r"^[^\s@]+@[^\s@]+\.[^\s@]+$")
+EMAIL_RE = re.compile(r"^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$")
 
 
 class AuthConfigurationError(RuntimeError):
@@ -28,14 +27,14 @@ def _required_settings() -> tuple[str, str, str]:
 
 
 def _headers(api_key: str, bearer: str | None = None) -> dict[str, str]:
-    # Supabase's Data API expects the API key in both headers for direct REST
-    # requests. The API gateway recognizes opaque sb_ keys and translates them
-    # internally; an actual user JWT overrides the API-key bearer when supplied.
+    # Supabase publishable/secret keys are API keys, not JWTs. Send them in
+    # apikey only; Authorization is reserved for a real user access token.
     headers = {
         "apikey": api_key,
-        "Authorization": f"Bearer {bearer or api_key}",
         "Content-Type": "application/json",
     }
+    if bearer:
+        headers["Authorization"] = f"Bearer {bearer}"
     return headers
 
 
@@ -54,7 +53,6 @@ async def request_email_code(email: str) -> None:
         raise HTTPException(status_code=400, detail="Enter a valid email address.")
     response = await _auth_post("otp", {"email": email.lower(), "create_user": True})
     if response.status_code >= 400:
-        # Do not disclose whether an account exists or expose provider diagnostics.
         raise HTTPException(status_code=503, detail="We couldn't send a code right now. Try again later.")
 
 
@@ -72,7 +70,7 @@ async def _db_request(method: str, path: str, *, params: list[tuple[str, str]] |
 
 async def _consume_limit(subject: str, action: str, limit: int, seconds: int) -> bool:
     _, secret, _ = _required_settings()
-    digest = "\\x" + hashlib.sha256(subject.encode("utf-8")).hexdigest()
+    digest = "\\\\x" + hashlib.sha256(subject.encode("utf-8")).hexdigest()
     response = await _db_request(
         "POST", "rpc/consume_rate_limit",
         payload={
@@ -83,20 +81,18 @@ async def _consume_limit(subject: str, action: str, limit: int, seconds: int) ->
         },
     )
     if response.status_code >= 400:
-        # Fail closed: auth is unavailable if the persistent limiter is unavailable.
         raise HTTPException(status_code=503, detail="Authentication is temporarily unavailable.")
     return response.json() is True
 
 
 async def _audit(user_id: str | None, event: str, request: Request) -> None:
     forwarded = request.client.host if request.client else "unknown"
-    digest = "\\x" + hashlib.sha256(forwarded.encode("utf-8")).hexdigest()
+    digest = "\\\\x" + hashlib.sha256(forwarded.encode("utf-8")).hexdigest()
     result = await _db_request(
         "POST", "audit_log",
         payload={"user_id": user_id, "event_type": event, "ip_digest": digest},
         prefer="return=minimal",
     )
-    # Audit failures should not turn a successful login into a user-visible failure.
     if result.status_code >= 400:
         return
 
@@ -119,7 +115,7 @@ async def verify_email_code(email: str, code: str) -> tuple[str, str]:
 
 async def create_session(user_id: str) -> str:
     token = secrets.token_urlsafe(32)
-    token_hash = "\\x" + hashlib.sha256(token.encode("ascii")).hexdigest()
+    token_hash = "\\\\x" + hashlib.sha256(token.encode("ascii")).hexdigest()
     now = datetime.now(timezone.utc)
     expires = now + timedelta(minutes=settings.session_ttl_minutes)
     response = await _db_request(
@@ -147,7 +143,7 @@ async def get_session(request: Request) -> dict[str, str] | None:
     token = request.cookies.get(COOKIE_NAME)
     if not token or len(token) > 128:
         return None
-    token_hash = "\\x" + hashlib.sha256(token.encode("ascii", errors="ignore")).hexdigest()
+    token_hash = "\\\\x" + hashlib.sha256(token.encode("ascii", errors="ignore")).hexdigest()
     now = datetime.now(timezone.utc).isoformat()
     response = await _db_request(
         "GET", "sessions",
@@ -169,7 +165,7 @@ async def revoke_session(request: Request) -> None:
     token = request.cookies.get(COOKIE_NAME)
     if not token:
         return
-    token_hash = "\\x" + hashlib.sha256(token.encode("ascii", errors="ignore")).hexdigest()
+    token_hash = "\\\\x" + hashlib.sha256(token.encode("ascii", errors="ignore")).hexdigest()
     await _db_request(
         "PATCH", "sessions",
         params=[("token_hash", f"eq.{token_hash}"), ("revoked_at", "is.null")],
