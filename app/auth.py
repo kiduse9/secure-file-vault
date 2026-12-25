@@ -13,7 +13,7 @@ from fastapi import HTTPException, Request, Response
 from app.config import settings
 
 COOKIE_NAME = "__Host-vault_session"
-EMAIL_RE = re.compile(r"^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$")
+EMAIL_RE = re.compile(r"^[^\s@]+@[^\s@]+\.[^\s@]+$")
 
 
 class AuthConfigurationError(RuntimeError):
@@ -70,7 +70,7 @@ async def _db_request(method: str, path: str, *, params: list[tuple[str, str]] |
 
 async def _consume_limit(subject: str, action: str, limit: int, seconds: int) -> bool:
     _, secret, _ = _required_settings()
-    digest = "\\\\x" + hashlib.sha256(subject.encode("utf-8")).hexdigest()
+    digest = "\\x" + hashlib.sha256(subject.encode("utf-8")).hexdigest()
     response = await _db_request(
         "POST", "rpc/consume_rate_limit",
         payload={
@@ -87,7 +87,7 @@ async def _consume_limit(subject: str, action: str, limit: int, seconds: int) ->
 
 async def _audit(user_id: str | None, event: str, request: Request) -> None:
     forwarded = request.client.host if request.client else "unknown"
-    digest = "\\\\x" + hashlib.sha256(forwarded.encode("utf-8")).hexdigest()
+    digest = "\\x" + hashlib.sha256(forwarded.encode("utf-8")).hexdigest()
     result = await _db_request(
         "POST", "audit_log",
         payload={"user_id": user_id, "event_type": event, "ip_digest": digest},
@@ -115,7 +115,7 @@ async def verify_email_code(email: str, code: str) -> tuple[str, str]:
 
 async def create_session(user_id: str) -> str:
     token = secrets.token_urlsafe(32)
-    token_hash = "\\\\x" + hashlib.sha256(token.encode("ascii")).hexdigest()
+    token_hash = "\\x" + hashlib.sha256(token.encode("ascii")).hexdigest()
     now = datetime.now(timezone.utc)
     expires = now + timedelta(minutes=settings.session_ttl_minutes)
     response = await _db_request(
@@ -143,7 +143,7 @@ async def get_session(request: Request) -> dict[str, str] | None:
     token = request.cookies.get(COOKIE_NAME)
     if not token or len(token) > 128:
         return None
-    token_hash = "\\\\x" + hashlib.sha256(token.encode("ascii", errors="ignore")).hexdigest()
+    token_hash = "\\x" + hashlib.sha256(token.encode("ascii", errors="ignore")).hexdigest()
     now = datetime.now(timezone.utc).isoformat()
     response = await _db_request(
         "GET", "sessions",
@@ -165,7 +165,7 @@ async def revoke_session(request: Request) -> None:
     token = request.cookies.get(COOKIE_NAME)
     if not token:
         return
-    token_hash = "\\\\x" + hashlib.sha256(token.encode("ascii", errors="ignore")).hexdigest()
+    token_hash = "\\x" + hashlib.sha256(token.encode("ascii", errors="ignore")).hexdigest()
     await _db_request(
         "PATCH", "sessions",
         params=[("token_hash", f"eq.{token_hash}"), ("revoked_at", "is.null")],
