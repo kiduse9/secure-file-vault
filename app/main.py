@@ -1,8 +1,5 @@
-"""FastAPI application and passwordless email authentication routes."""
+"""FastAPI application and password-based email authentication routes."""
 from __future__ import annotations
-
-import hashlib
-from typing import Any
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse
@@ -14,16 +11,15 @@ from fastapi.templating import Jinja2Templates
 
 from app import auth
 
-app = FastAPI(
-    title="Secure File Vault",
-    description="A security-first encrypted file vault.",
-    version="0.1.0",
-    docs_url=None,
-    redoc_url=None,
-)
-
+app = FastAPI(title="Secure File Vault", description="A security-first encrypted file vault.",
+              version="0.2.0", docs_url=None, redoc_url=None)
 app.mount("/static", StaticFiles(directory="app/static"), name="static")
 templates = Jinja2Templates(directory="app/templates")
+
+
+class CredentialsRequest(BaseModel):
+    email: str = Field(min_length=3, max_length=254)
+    password: str = Field(min_length=1, max_length=128)
 
 
 class EmailRequest(BaseModel):
@@ -35,13 +31,16 @@ class VerifyRequest(BaseModel):
     code: str = Field(min_length=6, max_length=6, pattern=r"^[0-9]{6}$")
 
 
+class PasswordResetRequest(BaseModel):
+    password: str = Field(min_length=12, max_length=128)
+
+
 class SecurityHeadersMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next):
         response: Response = await call_next(request)
         response.headers["Content-Security-Policy"] = (
-            "default-src 'self'; base-uri 'self'; form-action 'self'; "
-            "frame-ancestors 'none'; object-src 'none'; img-src 'self' data:; "
-            "style-src 'self'; script-src 'self'; connect-src 'self'"
+            "default-src 'self'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; "
+            "object-src 'none'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'"
         )
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["X-Frame-Options"] = "DENY"
@@ -56,7 +55,6 @@ app.add_middleware(SecurityHeadersMiddleware)
 
 
 def _client_ip(request: Request) -> str:
-    # Use the direct peer address; do not trust user-supplied forwarding headers.
     return request.client.host if request.client else "unknown"
 
 
@@ -64,8 +62,15 @@ async def _audit_safely(user_id: str | None, event: str, request: Request) -> No
     try:
         await auth._audit(user_id, event, request)
     except Exception:
-        # Audit transport failure must not expose provider diagnostics or tokens.
         return
+
+
+async def _apply_limits(email: str, request: Request, action: str, email_limit: int = 3) -> None:
+    ip = _client_ip(request)
+    email_allowed = await auth._consume_limit("email:" + email, action + "_email", email_limit, 600)
+    ip_allowed = await auth._consume_limit("ip:" + ip, action + "_ip", 10, 600)
+    if not email_allowed or not ip_allowed:
+        raise HTTPException(status_code=429, detail="Too many requests. Please wait before trying again.")
 
 
 @app.get("/health", include_in_schema=False)
@@ -76,57 +81,84 @@ async def health() -> dict[str, str]:
 @app.get("/", response_class=HTMLResponse, include_in_schema=False)
 async def home(request: Request) -> HTMLResponse:
     session = await auth.get_session(request)
-    return templates.TemplateResponse(
-        request=request,
-        name="index.html",
-        context={"title": "Secure File Vault", "signed_in": session is not None},
-    )
+    return templates.TemplateResponse(request=request, name="index.html",
+                                      context={"title": "Secure File Vault", "signed_in": session is not None})
 
 
-@app.post("/api/auth/request-code")
-async def request_code(payload: EmailRequest, request: Request) -> JSONResponse:
+@app.get("/reset-password", response_class=HTMLResponse, include_in_schema=False)
+async def reset_password_page(request: Request) -> HTMLResponse:
+    return templates.TemplateResponse(request=request, name="index.html",
+                                      context={"title": "Reset password", "signed_in": False, "reset_mode": True})
+
+
+@app.post("/api/auth/register")
+async def register(payload: CredentialsRequest, request: Request) -> JSONResponse:
     auth.require_same_origin(request)
     email = payload.email.strip().lower()
-    ip = _client_ip(request)
-
-    email_allowed = await auth._consume_limit(
-        "email:" + email, "login_email", limit=3, seconds=600
-    )
-    ip_allowed = await auth._consume_limit(
-        "ip:" + ip, "login_ip", limit=10, seconds=600
-    )
-    if not email_allowed or not ip_allowed:
-        raise HTTPException(status_code=429, detail="Too many requests. Please wait before trying again.")
-
-    await auth.request_email_code(email)
-    return JSONResponse({"message": "If this address can receive a sign-in code, one has been sent. Check your inbox and spam folder."})
+    await _apply_limits(email, request, "register")
+    await auth.register_with_password(email, payload.password)
+    return JSONResponse({"message": "If registration can be completed, a verification code has been sent. Check your email."})
 
 
-@app.post("/api/auth/verify")
-async def verify_code(payload: VerifyRequest, request: Request) -> JSONResponse:
+@app.post("/api/auth/verify-registration")
+async def verify_registration(payload: VerifyRequest, request: Request) -> JSONResponse:
     auth.require_same_origin(request)
     email = payload.email.strip().lower()
-    ip = _client_ip(request)
+    await _apply_limits(email, request, "verify_registration", email_limit=5)
+    user_id = await auth.verify_signup_code(email, payload.code)
+    token = await auth.create_session(user_id)
+    response = JSONResponse({"message": "Email verified. You are signed in."})
+    auth.set_session_cookie(response, token)
+    await _audit_safely(user_id, "login_success", request)
+    return response
 
-    email_allowed = await auth._consume_limit(
-        "email:" + email, "verify_email", limit=5, seconds=300
-    )
-    ip_allowed = await auth._consume_limit(
-        "ip:" + ip, "verify_ip", limit=10, seconds=300
-    )
-    if not email_allowed or not ip_allowed:
-        raise HTTPException(status_code=429, detail="Too many attempts. Request a new code later.")
 
+@app.post("/api/auth/login")
+async def login(payload: CredentialsRequest, request: Request) -> JSONResponse:
+    auth.require_same_origin(request)
+    email = payload.email.strip().lower()
+    await _apply_limits(email, request, "login")
     try:
-        user_id, _ = await auth.verify_email_code(email, payload.code)
+        user_id, _ = await auth.login_with_password(email, payload.password)
+        token = await auth.create_session(user_id)
     except HTTPException:
         await _audit_safely(None, "login_failure", request)
         raise
-
-    token = await auth.create_session(user_id)
     response = JSONResponse({"message": "Signed in."})
     auth.set_session_cookie(response, token)
     await _audit_safely(user_id, "login_success", request)
+    return response
+
+
+@app.post("/api/auth/forgot-password")
+async def forgot_password(payload: EmailRequest, request: Request) -> JSONResponse:
+    auth.require_same_origin(request)
+    email = payload.email.strip().lower()
+    await _apply_limits(email, request, "recovery")
+    await auth.request_password_recovery(email)
+    return JSONResponse({"message": "If an account exists for that address, a recovery code has been sent."})
+
+
+@app.post("/api/auth/verify-recovery")
+async def verify_recovery(payload: VerifyRequest, request: Request) -> JSONResponse:
+    auth.require_same_origin(request)
+    email = payload.email.strip().lower()
+    await _apply_limits(email, request, "verify_recovery", email_limit=5)
+    recovery_token = await auth.verify_recovery_code(email, payload.code)
+    response = JSONResponse({"message": "Email verified. Choose your new password."})
+    auth.set_recovery_cookie(response, recovery_token)
+    return response
+
+
+@app.post("/api/auth/reset-password")
+async def reset_password(payload: PasswordResetRequest, request: Request) -> JSONResponse:
+    auth.require_same_origin(request)
+    recovery_token = request.cookies.get(auth.RECOVERY_COOKIE_NAME)
+    if not recovery_token:
+        raise HTTPException(status_code=401, detail="Verify your recovery email before changing the password.")
+    await auth.update_password(recovery_token, payload.password)
+    response = JSONResponse({"message": "Your password has been updated. Please sign in."})
+    auth.clear_recovery_cookie(response)
     return response
 
 
@@ -135,7 +167,5 @@ async def logout(request: Request) -> JSONResponse:
     auth.require_same_origin(request)
     await auth.revoke_session(request)
     response = JSONResponse({"message": "Signed out."})
-    response.delete_cookie(
-        auth.COOKIE_NAME, path="/", secure=True, httponly=True, samesite="strict"
-    )
+    response.delete_cookie(auth.COOKIE_NAME, path="/", secure=True, httponly=True, samesite="strict")
     return response
