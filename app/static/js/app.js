@@ -4,6 +4,7 @@ const message = document.getElementById("auth-message");
 const loginForm = document.getElementById("login-form");
 const registerForm = document.getElementById("register-form");
 const registrationVerifyForm = document.getElementById("registration-verify-form");
+const recoveryRequestForm = document.getElementById("recovery-request-form");
 const recoveryVerifyForm = document.getElementById("recovery-verify-form");
 const newPasswordForm = document.getElementById("new-password-form");
 const logoutButton = document.getElementById("logout-button");
@@ -79,36 +80,32 @@ if (registrationVerifyForm) registrationVerifyForm.addEventListener("submit", as
   } catch (error) { message.textContent = error.message; setBusy(registrationVerifyForm, false); }
 });
 
-if (recoveryVerifyForm) recoveryVerifyForm.addEventListener("submit", async (event) => {
+if (recoveryRequestForm) recoveryRequestForm.addEventListener("submit", async (event) => {
   event.preventDefault();
   recoveryEmail = document.getElementById("recovery-email").value.trim();
-  setBusy(recoveryVerifyForm, true); message.textContent = "Verifying recovery code…";
+  setBusy(recoveryRequestForm, true); message.textContent = "Requesting recovery email…";
   try {
-    await postJson("/api/auth/forgot-password", { email: recoveryEmail });
-    message.textContent = "If an account exists, a recovery code has been sent. Enter it in the code field.";
-    // Recovery email request is intentionally separate from code verification.
+    const result = await postJson("/api/auth/forgot-password", { email: recoveryEmail });
+    message.textContent = result.message;
+    recoveryRequestForm.hidden = true;
+    recoveryVerifyForm.hidden = false;
+    document.getElementById("recovery-code").focus();
   } catch (error) { message.textContent = error.message; }
-  finally { setBusy(recoveryVerifyForm, false); }
+  finally { setBusy(recoveryRequestForm, false); }
 });
 
-if (recoveryVerifyForm) {
-  const verifyButton = document.createElement("button");
-  verifyButton.type = "button"; verifyButton.textContent = "Verify recovery code";
-  recoveryVerifyForm.appendChild(verifyButton);
-  verifyButton.addEventListener("click", async () => {
-    recoveryEmail = document.getElementById("recovery-email").value.trim();
-    setBusy(recoveryVerifyForm, true); message.textContent = "Checking recovery code…";
-    try {
-      await postJson("/api/auth/verify-recovery", {
-        email: recoveryEmail, code: document.getElementById("recovery-code").value.trim()
-      });
-      recoveryVerifyForm.hidden = true; newPasswordForm.hidden = false;
-      document.getElementById("new-password").focus();
-      message.textContent = "Email verified. Choose a new password.";
-    } catch (error) { message.textContent = error.message; }
-    finally { setBusy(recoveryVerifyForm, false); }
-  });
-}
+if (recoveryVerifyForm) recoveryVerifyForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  setBusy(recoveryVerifyForm, true); message.textContent = "Checking recovery code…";
+  try {
+    await postJson("/api/auth/verify-recovery", {
+      email: recoveryEmail, code: document.getElementById("recovery-code").value.trim()
+    });
+    recoveryVerifyForm.hidden = true; newPasswordForm.hidden = false;
+    document.getElementById("new-password").focus();
+    message.textContent = "Email verified. Choose a new password.";
+  } catch (error) { message.textContent = error.message; setBusy(recoveryVerifyForm, false); }
+});
 
 if (newPasswordForm) newPasswordForm.addEventListener("submit", async (event) => {
   event.preventDefault();
