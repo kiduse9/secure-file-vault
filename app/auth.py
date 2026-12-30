@@ -1,4 +1,4 @@
-"""Supabase email OTP and opaque, server-side application sessions."""
+"""Supabase password authentication and opaque, server-side application sessions."""
 from __future__ import annotations
 
 import hashlib
@@ -6,7 +6,6 @@ import re
 import secrets
 from datetime import datetime, timedelta, timezone
 from typing import Any
-from urllib.parse import quote
 
 import httpx
 from fastapi import HTTPException, Request, Response
@@ -14,6 +13,7 @@ from fastapi import HTTPException, Request, Response
 from app.config import settings
 
 COOKIE_NAME = "__Host-vault_session"
+RECOVERY_COOKIE_NAME = "__Host-vault_recovery"
 EMAIL_RE = re.compile(r"^[^\s@]+@[^\s@]+\.[^\s@]+$")
 
 
@@ -28,34 +28,99 @@ def _required_settings() -> tuple[str, str, str]:
 
 
 def _headers(api_key: str, bearer: str | None = None) -> dict[str, str]:
-    # Supabase's Data API expects the API key in both headers for direct REST
-    # requests. The API gateway recognizes opaque sb_ keys and translates them
-    # internally; an actual user JWT overrides the API-key bearer when supplied.
-    headers = {
-        "apikey": api_key,
-        "Authorization": f"Bearer {bearer or api_key}",
-        "Content-Type": "application/json",
-    }
+    headers = {"apikey": api_key, "Content-Type": "application/json"}
+    if bearer:
+        headers["Authorization"] = f"Bearer {bearer}"
     return headers
 
 
-async def _auth_post(path: str, payload: dict[str, Any]) -> httpx.Response:
+async def _auth_request(method: str, path: str, payload: dict[str, Any],
+                        bearer: str | None = None) -> httpx.Response:
     base, _, publishable = _required_settings()
     async with httpx.AsyncClient(timeout=10.0) as client:
-        return await client.post(
-            f"{base}/auth/v1/{path}",
-            headers=_headers(publishable),
-            json=payload,
+        return await client.request(
+            method, f"{base}/auth/v1/{path}",
+            headers=_headers(publishable, bearer), json=payload,
         )
 
 
-async def request_email_code(email: str) -> None:
-    if not EMAIL_RE.fullmatch(email) or len(email) > 254:
-        raise HTTPException(status_code=400, detail="Enter a valid email address.")
-    response = await _auth_post("otp", {"email": email.lower(), "create_user": True})
+async def _auth_post(path: str, payload: dict[str, Any]) -> httpx.Response:
+    return await _auth_request("POST", path, payload)
+
+
+def _valid_email(email: str) -> bool:
+    return len(email) <= 254 and EMAIL_RE.fullmatch(email) is not None
+
+
+def _valid_password(password: str) -> bool:
+    return 12 <= len(password) <= 128
+
+
+async def register_with_password(email: str, password: str) -> None:
+    if not _valid_email(email) or not _valid_password(password):
+        raise HTTPException(status_code=400, detail="Enter a valid email and a password of at least 12 characters.")
+    response = await _auth_post("signup", {"email": email.lower(), "password": password})
     if response.status_code >= 400:
-        # Do not disclose whether an account exists or expose provider diagnostics.
-        raise HTTPException(status_code=503, detail="We couldn't send a code right now. Try again later.")
+        # Supabase may return an existing-account response; do not disclose account state.
+        raise HTTPException(status_code=400, detail="We couldn't create the account. Check your details or try signing in.")
+
+
+async def login_with_password(email: str, password: str) -> tuple[str, str]:
+    if not _valid_email(email) or not password or len(password) > 128:
+        raise HTTPException(status_code=401, detail="Email or password is incorrect.")
+    response = await _auth_post("token?grant_type=password", {"email": email.lower(), "password": password})
+    if response.status_code >= 400:
+        raise HTTPException(status_code=401, detail="Email or password is incorrect.")
+    data = response.json()
+    user = data.get("user") or {}
+    user_id = user.get("id")
+    if not isinstance(user_id, str) or not user.get("email_confirmed_at"):
+        raise HTTPException(status_code=403, detail="Please verify your email before signing in.")
+    return user_id, email.lower()
+
+
+async def request_password_recovery(email: str) -> None:
+    if not _valid_email(email):
+        raise HTTPException(status_code=400, detail="Enter a valid email address.")
+    response = await _auth_post("recover", {"email": email.lower()})
+    if response.status_code >= 400:
+        # Keep account existence private and make the public response generic.
+        return
+
+
+async def verify_signup_code(email: str, code: str) -> str:
+    return await _verify_email_otp(email, code, "signup")
+
+
+async def verify_recovery_code(email: str, code: str) -> str:
+    response = await _auth_post("verify", {"email": email.lower(), "token": code, "type": "recovery"})
+    if response.status_code >= 400:
+        raise HTTPException(status_code=400, detail="The email or verification code is invalid or expired.")
+    access_token = response.json().get("access_token")
+    if not isinstance(access_token, str) or not access_token:
+        raise HTTPException(status_code=400, detail="The email or verification code is invalid or expired.")
+    return access_token
+
+
+async def _verify_email_otp(email: str, code: str, otp_type: str) -> str:
+    if not _valid_email(email) or len(code) != 6 or not code.isascii() or not code.isdigit():
+        raise HTTPException(status_code=400, detail="The email or verification code is invalid.")
+    response = await _auth_post("verify", {"email": email.lower(), "token": code, "type": otp_type})
+    if response.status_code >= 400:
+        raise HTTPException(status_code=400, detail="The email or verification code is invalid or expired.")
+    user = response.json().get("user") or {}
+    user_id = user.get("id")
+    if not isinstance(user_id, str) or not user.get("email_confirmed_at"):
+        raise HTTPException(status_code=400, detail="The email or verification code is invalid or expired.")
+    return user_id
+
+
+async def update_password(recovery_token: str, password: str) -> None:
+    if not _valid_password(password):
+        raise HTTPException(status_code=400, detail="Choose a password between 12 and 128 characters.")
+    response = await _auth_request("PUT", "user", {"password": password}, bearer=recovery_token)
+    if response.status_code >= 400:
+        raise HTTPException(status_code=400, detail="The password reset session has expired. Request another recovery email.")
 
 
 async def _db_request(method: str, path: str, *, params: list[tuple[str, str]] | None = None,
@@ -71,19 +136,13 @@ async def _db_request(method: str, path: str, *, params: list[tuple[str, str]] |
 
 
 async def _consume_limit(subject: str, action: str, limit: int, seconds: int) -> bool:
-    _, secret, _ = _required_settings()
     digest = "\\x" + hashlib.sha256(subject.encode("utf-8")).hexdigest()
     response = await _db_request(
         "POST", "rpc/consume_rate_limit",
-        payload={
-            "p_subject_digest": digest,
-            "p_action": action,
-            "p_limit": limit,
-            "p_window_seconds": seconds,
-        },
+        payload={"p_subject_digest": digest, "p_action": action,
+                 "p_limit": limit, "p_window_seconds": seconds},
     )
     if response.status_code >= 400:
-        # Fail closed: auth is unavailable if the persistent limiter is unavailable.
         raise HTTPException(status_code=503, detail="Authentication is temporarily unavailable.")
     return response.json() is True
 
@@ -96,39 +155,17 @@ async def _audit(user_id: str | None, event: str, request: Request) -> None:
         payload={"user_id": user_id, "event_type": event, "ip_digest": digest},
         prefer="return=minimal",
     )
-    # Audit failures should not turn a successful login into a user-visible failure.
     if result.status_code >= 400:
         return
-
-
-async def verify_email_code(email: str, code: str) -> tuple[str, str]:
-    if not EMAIL_RE.fullmatch(email) or len(code) != 6 or not code.isascii() or not code.isdigit():
-        raise HTTPException(status_code=400, detail="The email or code is invalid.")
-    response = await _auth_post(
-        "verify", {"email": email.lower(), "token": code, "type": "email"}
-    )
-    if response.status_code >= 400:
-        raise HTTPException(status_code=400, detail="The email or code is invalid.")
-    data = response.json()
-    user = data.get("user") or {}
-    user_id = user.get("id")
-    if not isinstance(user_id, str):
-        raise HTTPException(status_code=401, detail="The email or code is invalid.")
-    return user_id, email.lower()
 
 
 async def create_session(user_id: str) -> str:
     token = secrets.token_urlsafe(32)
     token_hash = "\\x" + hashlib.sha256(token.encode("ascii")).hexdigest()
-    now = datetime.now(timezone.utc)
-    expires = now + timedelta(minutes=settings.session_ttl_minutes)
+    expires = datetime.now(timezone.utc) + timedelta(minutes=settings.session_ttl_minutes)
     response = await _db_request(
         "POST", "sessions",
-        payload={
-            "user_id": user_id,
-            "token_hash": token_hash,
-            "expires_at": expires.isoformat(),
-        },
+        payload={"user_id": user_id, "token_hash": token_hash, "expires_at": expires.isoformat()},
         prefer="return=minimal",
     )
     if response.status_code >= 400:
@@ -137,10 +174,18 @@ async def create_session(user_id: str) -> str:
 
 
 def set_session_cookie(response: Response, token: str) -> None:
-    response.set_cookie(
-        COOKIE_NAME, token, max_age=settings.session_ttl_minutes * 60,
-        httponly=True, secure=True, samesite="strict", path="/",
-    )
+    response.set_cookie(COOKIE_NAME, token, max_age=settings.session_ttl_minutes * 60,
+                        httponly=True, secure=True, samesite="strict", path="/")
+
+
+def set_recovery_cookie(response: Response, token: str) -> None:
+    response.set_cookie(RECOVERY_COOKIE_NAME, token, max_age=600,
+                        httponly=True, secure=True, samesite="strict", path="/")
+
+
+def clear_recovery_cookie(response: Response) -> None:
+    response.delete_cookie(RECOVERY_COOKIE_NAME, path="/", secure=True,
+                           httponly=True, samesite="strict")
 
 
 async def get_session(request: Request) -> dict[str, str] | None:
@@ -151,13 +196,8 @@ async def get_session(request: Request) -> dict[str, str] | None:
     now = datetime.now(timezone.utc).isoformat()
     response = await _db_request(
         "GET", "sessions",
-        params=[
-            ("select", "id,user_id,expires_at,revoked_at"),
-            ("token_hash", f"eq.{token_hash}"),
-            ("expires_at", f"gt.{now}"),
-            ("revoked_at", "is.null"),
-            ("limit", "1"),
-        ],
+        params=[("select", "id,user_id,expires_at,revoked_at"), ("token_hash", f"eq.{token_hash}"),
+                ("expires_at", f"gt.{now}"), ("revoked_at", "is.null"), ("limit", "1")],
     )
     if response.status_code >= 400:
         return None

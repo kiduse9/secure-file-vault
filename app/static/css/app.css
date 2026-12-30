@@ -45,3 +45,9 @@ footer { display: flex; justify-content: space-between; padding: 24px 0; border-
   .feature-row { flex-direction: column; gap: 13px; }
   footer { font-size: 9px; }
 }
+
+/* Keep hidden authentication steps hidden despite form layout rules. */
+[hidden] { display: none !important; }
+.auth-tabs { display: flex; gap: 10px; margin-bottom: 16px; }
+.auth-card .secondary { flex: 1; background: #24384b; color: #e8f2f8; }
+.auth-card a { color: #a8d8ee; font-size: 13px; }
