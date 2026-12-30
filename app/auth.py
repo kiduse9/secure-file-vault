@@ -28,11 +28,9 @@ def _required_settings() -> tuple[str, str, str]:
 
 
 def _headers(api_key: str, bearer: str | None = None) -> dict[str, str]:
-    headers = {
-        "apikey": api_key,
-        "Authorization": f"Bearer {bearer or api_key}",
-        "Content-Type": "application/json",
-    }
+    headers = {"apikey": api_key, "Content-Type": "application/json"}
+    if bearer:
+        headers["Authorization"] = f"Bearer {bearer}"
     return headers
 
 
